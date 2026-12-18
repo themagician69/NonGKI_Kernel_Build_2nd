@@ -11,28 +11,40 @@ runs:
         curl -s https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/master/kernel/setup.sh | bash -s
         python3 - << 'EOF'
         import os, re
-        
+
         f = 'fs/nomount/nomount.c'
         if os.path.exists(f):
             content = open(f).read()
-            
-            # 1. Ensure all vfs_getattr_nosec calls pass 4 arguments
+
+            # 1. Ensure all vfs_getattr_nosec calls pass 4 arguments (if still present)
             content = re.sub(
                 r'vfs_getattr_nosec\s*\(\s*([^,\)]+),\s*([^,\)]+)\s*\)',
                 r'vfs_getattr_nosec(\1, \2, 0, 0)',
                 content
             )
-            
-            # 2. Lower NoMount's VFS getattr version threshold from 4.11.0 to 4.8.0 
-            # This forces the kernel tree to use NoMount's native modern 4-arg block safely.
+
+            # 2. Lower NoMount's VFS getattr version threshold for backported 4.9 VFS
             content = content.replace('KERNEL_VERSION(4, 11, 0)', 'KERNEL_VERSION(4, 8, 0)')
-            
+
+            # 3. Shim file_write_and_wait_range(file, start, end) for 4.9 kernels
+            shim_call = (
+                '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)\n'
+                '        return file_write_and_wait_range(file, start, end);\n'
+                '#else\n'
+                '        return filemap_write_and_wait_range(file->f_mapping, start, end);\n'
+                '#endif'
+            )
+            content = re.sub(
+                r'return\s+file_write_and_wait_range\s*\(\s*file\s*,\s*start\s*,\s*end\s*\)\s*;',
+                shim_call,
+                content
+            )
+
             open(f, 'w').write(content)
-            print('[+] Successfully adjusted NoMount version threshold for backported 4.9 VFS.')
+            print('[+] Patched nomount.c for 4.9 VFS compatibility.')
         EOF
-        
+
         DEFCONFIG_FILE="arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}"
         if ! grep -q "CONFIG_NOMOUNT=y" "$DEFCONFIG_FILE"; then
             echo "CONFIG_NOMOUNT=y" >> "$DEFCONFIG_FILE"
         fi
-        
