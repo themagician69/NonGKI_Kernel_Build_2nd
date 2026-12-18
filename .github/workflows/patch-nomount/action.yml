@@ -26,19 +26,20 @@ runs:
             # 2. Lower NoMount's VFS getattr version threshold for backported 4.9 VFS
             content = content.replace('KERNEL_VERSION(4, 11, 0)', 'KERNEL_VERSION(4, 8, 0)')
 
-            # 3. Shim file_write_and_wait_range(file, start, end) for 4.9 kernels
-            shim_call = (
+            # 3. Expand the full if (!real_file) statement in nm_fsync for 4.9 kernels
+            pattern = r'if\s*\(\s*!real_file\s*\)\s*return\s+file_write_and_wait_range\s*\(\s*file\s*,\s*start\s*,\s*end\s*\)\s*;'
+            replacement = (
+                'if (!real_file) {\n'
                 '#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)\n'
                 '        return file_write_and_wait_range(file, start, end);\n'
                 '#else\n'
                 '        return filemap_write_and_wait_range(file->f_mapping, start, end);\n'
-                '#endif'
+                '#endif\n'
+                '    }'
             )
-            content = re.sub(
-                r'return\s+file_write_and_wait_range\s*\(\s*file\s*,\s*start\s*,\s*end\s*\)\s*;',
-                shim_call,
-                content
-            )
+            content, count = re.subn(pattern, replacement, content)
+            if count == 0:
+                raise SystemExit('[!] Expected nm_fsync file_write_and_wait_range call not found in nomount.c')
 
             open(f, 'w').write(content)
             print('[+] Patched nomount.c for 4.9 VFS compatibility.')
