@@ -16,17 +16,31 @@ runs:
         if os.path.exists(f):
             content = open(f).read()
 
-            # 1. Ensure all vfs_getattr_nosec calls pass 4 arguments (if still present)
+            # 1. Ensure all vfs_getattr_nosec calls pass 4 arguments (if present)
             content = re.sub(
                 r'vfs_getattr_nosec\s*\(\s*([^,\)]+),\s*([^,\)]+)\s*\)',
                 r'vfs_getattr_nosec(\1, \2, 0, 0)',
                 content
             )
 
-            # 2. Lower NoMount's VFS getattr version threshold for backported 4.9 VFS
-            content = content.replace('KERNEL_VERSION(4, 11, 0)', 'KERNEL_VERSION(4, 8, 0)')
+            # 2. Guard struct kstat::attributes_mask (added in Linux 4.11)
+            attr_mask_pat = (
+                r'([ \t]*)stat->attributes_mask\s*\|=\s*'
+                r'\(\s*STATX_ATTR_IMMUTABLE\s*\|\s*STATX_ATTR_COMPRESSED\s*\)\s*;'
+            )
+            def _guard_attr_mask(m):
+                indent = m.group(1)
+                return (
+                    f'{indent}#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0) && '
+                    f'defined(STATX_ATTR_IMMUTABLE) && defined(STATX_ATTR_COMPRESSED)\n'
+                    f'{indent}    {m.group(0).strip()}\n'
+                    f'{indent}#endif'
+                )
+            content, mask_count = re.subn(attr_mask_pat, _guard_attr_mask, content)
+            if mask_count == 0:
+                raise SystemExit('[!] Expected stat->attributes_mask assignment not found in nomount.c')
 
-            # 3. Expand the full if (!real_file) statement in nm_fsync for 4.9 kernels
+            # 3. Expand if (!real_file) in nm_fsync for 4.9 kernels
             pattern = r'if\s*\(\s*!real_file\s*\)\s*return\s+file_write_and_wait_range\s*\(\s*file\s*,\s*start\s*,\s*end\s*\)\s*;'
             replacement = (
                 'if (!real_file) {\n'
@@ -42,7 +56,7 @@ runs:
                 raise SystemExit('[!] Expected nm_fsync file_write_and_wait_range call not found in nomount.c')
 
             open(f, 'w').write(content)
-            print('[+] Patched nomount.c for 4.9 VFS compatibility.')
+            print(f'[+] Patched nomount.c (attributes_mask guarded: {mask_count}, nm_fsync: {count}).')
         EOF
 
         DEFCONFIG_FILE="arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}"
